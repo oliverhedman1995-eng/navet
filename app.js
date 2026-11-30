@@ -556,7 +556,7 @@ function renderLogin() {
   main.innerHTML = `<section class="card login">
     ${navHtml('morgon', 'huge')}
     <h2>Välkommen till Navet</h2>
-    <p class="muted">Logga in med din e-post. Du får ett mail med en länk och en kod.</p>
+    <p class="muted">Logga in med din e-post. Du får ett mail med en inloggningslänk.</p>
     <form id="epostForm">
       <input type="email" name="e" autocomplete="email" inputmode="email" required placeholder="din@epost.se" aria-label="E-post">
       <button class="btn wide" type="submit">Skicka inloggning</button>
@@ -570,15 +570,28 @@ function renderLogin() {
     const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } });
     if (error) { f.querySelector('button').disabled = false; msg.className = 'msg fel'; msg.textContent = error.status === 429 ? 'Vänta en minut och försök igen.' : 'Det gick inte. Stämmer adressen?'; return; }
     f.outerHTML = `<form id="kodForm">
-      <p class="muted" style="margin:0">Kolla mailen. Tryck på länken, eller skriv koden här om du öppnat Navet från hemskärmen.</p>
-      <input class="kod" name="k" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" required placeholder="••••••" aria-label="Kod från mailet">
+      <p class="muted" style="margin:0">Kolla mailen. Tryck på knappen i mailet.</p>
+      <p class="muted" style="margin:0"><b>Från hemskärmen:</b> håll in knappen i mailet → Kopiera länk → klistra in här.</p>
+      <input name="k" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required placeholder="Länk eller kod från mailet" aria-label="Länk eller kod från mailet">
       <button class="btn wide" type="submit">Logga in</button>
       <p class="msg" role="status"></p></form>`;
     $('#kodForm').addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      const k = ev.target.k.value.trim(), m2 = ev.target.querySelector('.msg');
-      const { error: err } = await sb.auth.verifyOtp({ email, token: k, type: 'email' });
-      if (err) { m2.className = 'msg fel'; m2.textContent = 'Fel eller gammal kod. Försök igen.'; }
+      const v = ev.target.k.value.trim(), m2 = ev.target.querySelector('.msg'), knapp = ev.target.querySelector('button');
+      const fel = (t) => { knapp.disabled = false; m2.className = 'msg fel'; m2.textContent = t; };
+      // Kod (om mallen får {{ .Token }}) eller inklistrad länk (…/verify?token=<hash>&type=magiclink).
+      if (/^\d{6,10}$/.test(v)) {
+        knapp.disabled = true;
+        const { error: err } = await sb.auth.verifyOtp({ email, token: v, type: 'email' });
+        if (err) fel('Fel eller gammal kod. Försök igen.');
+        return;
+      }
+      let u = null; try { u = new URL(v); } catch {}
+      const token = u?.searchParams.get('token');
+      if (!token) return fel('Det där är ingen inloggningslänk. Kopiera länken i mailet och försök igen.');
+      knapp.disabled = true; m2.className = 'msg'; m2.textContent = 'Loggar in…';
+      const { error: err } = await sb.auth.verifyOtp({ token_hash: token, type: u.searchParams.get('type') || 'magiclink' });
+      if (err) fel('Länken fungerar inte längre. Den gäller en timme och bara en gång. Ladda om och skicka en ny.');
     });
   });
 }
@@ -659,7 +672,7 @@ async function init() {
     hydrateNavs(main);
     return;
   }
-  sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+  sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { flowType: 'implicit', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
   sb.auth.onAuthStateChange((ev, session) => {
     if (ev === 'SIGNED_IN' && session && !S.user) { S.user = session.user; startApp(); }
     if (ev === 'SIGNED_OUT') location.reload();

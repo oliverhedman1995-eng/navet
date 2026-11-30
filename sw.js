@@ -1,5 +1,5 @@
 // Navet service worker: offline-skal + web push.
-const SHELL = 'navet-skal-v1';
+const SHELL = 'navet-skal-v2';
 const FILES = ['./', './index.html', './app.css', './app.js', './manifest.json'];
 
 self.addEventListener('install', (e) => {
