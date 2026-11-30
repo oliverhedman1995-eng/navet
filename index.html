@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Navet</title>
+<meta name="description" content="Olivers vardag på ett ställe.">
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Navet">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="assets/nav/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="assets/nav/icon-192.png">
+<meta name="theme-color" content="#F6F3EE" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14130F" media="(prefers-color-scheme: dark)">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="nav" id="navHead" data-pose="tanker" aria-hidden="true"><img alt=""></div>
+    <div class="headtext">
+      <p class="date" id="datum"></p>
+      <h1 id="rubrik">Navet</h1>
+    </div>
+    <button class="iconbtn" id="menyBtn" aria-label="Inställningar" hidden>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
+  </header>
+
+  <main id="vy" tabindex="-1" aria-live="polite"></main>
+
+  <nav class="tabs" id="tabs" aria-label="Vyer" hidden>
+    <button data-vy="idag"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg><span>Idag</span></button>
+    <button data-vy="gora"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><path d="M8 12.2l2.7 2.7L16.2 9.4"/></svg><span>Att göra</span><i class="badge" id="badgeGora" hidden></i></button>
+    <button data-vy="mail"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="3.5"/><path d="M4 7.5l8 6 8-6"/></svg><span>Mail</span><i class="badge" id="badgeMail" hidden></i></button>
+    <button data-vy="handla"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8h13l-1.1 11a2 2 0 0 1-2 1.8H8.6a2 2 0 0 1-2-1.8z"/><path d="M9 10V6.8a3 3 0 0 1 6 0V10"/></svg><span>Handla</span></button>
+    <button data-vy="hus"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6.5 8 6.5"/><path d="M6 9.6V20h12V9.6"/><path d="M10 20v-5h4v5"/></svg><span>Hus</span></button>
+  </nav>
+</div>
+
+<div class="flyg" id="flyg" aria-hidden="true"><img alt=""></div>
+<div class="toast" id="toast" role="status" hidden><span></span><button type="button">Ångra</button></div>
+
+<dialog id="guide" class="sheet" aria-labelledby="guideRubrik">
+  <div class="nav big" data-pose="morgon" aria-hidden="true"><img alt=""></div>
+  <h2 id="guideRubrik">Lägg Navet på hemskärmen</h2>
+  <p class="muted">Då öppnas Navet som en egen app, och morgonbriefen kan komma som notis. iPhone kräver det för push.</p>
+  <ol class="steps">
+    <li><span class="stepnr">1</span><span>Öppna sidan i <b>Safari</b> och tryck på <b>Dela</b> <svg class="ios" viewBox="0 0 24 24" aria-label="Dela-ikonen"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5"/><path d="M7 10.5H5.5v10h13v-10H17"/></svg></span></li>
+    <li><span class="stepnr">2</span><span>Scrolla ner och välj <b>Lägg till på hemskärmen</b>.</span></li>
+    <li><span class="stepnr">3</span><span>Tryck <b>Lägg till</b> och öppna Navet från hemskärmen.</span></li>
+  </ol>
+  <form method="dialog"><button class="btn wide">Jag fixar det</button></form>
+</dialog>
+
+<dialog id="meny" class="sheet" aria-labelledby="menyRubrik">
+  <h2 id="menyRubrik">Navet</h2>
+  <div class="menyrad">
+    <div><b>Morgonbrief som notis</b><p class="muted small" id="pushStatus"></p></div>
+    <button class="btn" id="pushBtn" type="button">Slå på</button>
+  </div>
+  <div class="menyrad">
+    <div><b>Hemskärmsguiden</b><p class="muted small">Så installerar du Navet på iPhone.</p></div>
+    <button class="btn ghost" id="guideBtn" type="button">Visa</button>
+  </div>
+  <div class="menyrad" id="loggaUtRad">
+    <div><b>Konto</b><p class="muted small" id="kontoEpost"></p></div>
+    <button class="btn ghost" id="loggaUtBtn" type="button">Logga ut</button>
+  </div>
+  <form method="dialog"><button class="btn wide ghost">Stäng</button></form>
+</dialog>
+</body>
+</html>
