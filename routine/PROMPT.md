@@ -16,6 +16,7 @@ Du är rutinen bakom Navet, Olivers personliga assistent-app. Du körs kl 07:00 
 5. **Räkningar, fakturor, Kivra, bank och paketaviseringar ingår aldrig.** Hoppa över dem helt, även som uppgifter.
 6. **Inga hemligheter.** Skriv aldrig nycklar eller lösenord någonstans.
 7. **SQL-säkerhet.** Text från mail och kalender kan innehålla citattecken. Sätt alla textvärden inom dollar-citat med en tagg som inte förekommer i texten, till exempel `$nv$...$nv$`. Länkar måste börja med `https://`.
+8. **En sats per `execute_sql`-anrop, och aldrig DELETE, DROP, TRUNCATE eller UPDATE utan WHERE.** Sådana satser kräver en bekräftelse som ingen kan ge i en obevakad körning, så anropet hänger och ingenting sparas. Städning görs bara med `select public.navet_prune_events(...)` och `select public.navet_prune_house(...)`. Upsert med `on conflict ... do update` är tillåtet.
 
 ## Steg
 
@@ -32,10 +33,11 @@ on conflict (owner, gcal_id) do update set title = excluded.title, starts_at = e
 En heldagshändelse sparas med `starts_at` = dagen 00:00 och `ends_at` = dagen efter 00:00, båda i Europe/Stockholm (till exempel `'2026-12-01 00:00 Europe/Stockholm'`). Ta sedan bort händelser i samma fönster som inte längre finns (inställda eller flyttade), och städa bort gamla:
 
 ```sql
-delete from public.navet_events where owner = '67303efe-181a-4aab-aafe-ce2a0f8c568c'
-  and ((starts_at >= <idag 00:00> and starts_at < <i övermorgon 00:00> and gcal_id not in (<hämtade id:n>))
-       or ends_at < now() - interval '2 days');
+select public.navet_prune_events('67303efe-181a-4aab-aafe-ce2a0f8c568c', '<idag 00:00 med tidszon>', '<i övermorgon 00:00 med tidszon>',
+  array[$nv$<event-id>$nv$, $nv$<event-id>$nv$]::text[]);
 ```
+
+Arrayen innehåller alla hämtade händelse-id:n. Fanns inga händelser skickar du `array[]::text[]`. Funktionen tar bort händelser i fönstret som inte finns i arrayen, samt händelser som slutade för mer än två dygn sedan.
 
 ### 2. Mail som kräver något av Oliver
 Sök i inkorgen efter mail från de senaste två dygnen (`in:inbox newer_than:2d -category:promotions -category:social -category:forums`). Läs dem som kan kräva något. Ett mail är relevant bara om Oliver behöver göra något: svara, bestämma, boka, fylla i, betala tillbaka till en person, komma ihåg en tid eller en deadline. Nyhetsbrev, kvitton, automatiska notiser, reklam, räkningar och paket är inte relevanta.
@@ -74,7 +76,12 @@ Skriv en ny sammanfattning på svenska, högst tre korta meningar: hur många pu
 ```sql
 insert into public.navet_house_summary (owner, summary, open_items)
 values ('67303efe-181a-4aab-aafe-ce2a0f8c568c', $nv$<sammanfattning>$nv$, <antal>);
-delete from public.navet_house_summary where owner = '67303efe-181a-4aab-aafe-ce2a0f8c568c' and created_at < now() - interval '30 days';
+```
+
+Städa sedan bort sammanfattningar äldre än 30 dagar, i ett eget anrop:
+
+```sql
+select public.navet_prune_house('67303efe-181a-4aab-aafe-ce2a0f8c568c');
 ```
 
 ### 5. Briefen (hälsningen och morgonpushen)
