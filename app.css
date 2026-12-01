@@ -201,6 +201,44 @@ details.klart[open] summary { margin-bottom: 8px; }
 .husmini .nav { width: 56px; height: 56px; }
 .husmini p { margin: 2px 0 0; font-size: 14px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
+/* Huslistan via bron */
+.hus-add { flex-wrap: wrap; }
+.hus-add select {
+  flex: 1 1 100%; order: 3; min-height: 40px; border: 0; border-radius: 12px; background: var(--soft); color: var(--ink);
+  padding: 0 12px; font: 500 15px var(--sans); appearance: none; -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%; background-size: 5px 5px; background-repeat: no-repeat;
+}
+.hus-add input[name="ny"] { flex: 1 1 100%; order: 4; border-top: 1px solid var(--line); }
+.felruta { background: color-mix(in oklab, var(--danger) 12%, var(--card)); box-shadow: none; border: 1px solid color-mix(in oklab, var(--danger) 35%, transparent); margin-bottom: 14px; }
+.felruta b { color: var(--danger); }
+.felruta p { margin: 4px 0 0; font-size: 14px; }
+a.husdoc { display: block; color: var(--ink); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; text-decoration-thickness: 2px; }
+
+/* Nytt sedan sist */
+.fresh { list-style: none; margin: 0; padding: 4px 18px; }
+.fresh li + li { border-top: 1px solid var(--line); }
+.fresh a, .fresh div { display: flex; gap: 12px; align-items: baseline; padding: 11px 0; text-decoration: none; }
+.fresh .w { flex: 1; min-width: 0; }
+.fresh .w b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fresh .w span { display: block; color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fresh .t { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+.sec h3 button:disabled { opacity: .55; cursor: default; }
+
+/* Dra ner för att uppdatera: innehållet glider ner, Nav (tänker) syns i gapet. */
+#app { --pull: 0; }
+.ptr { position: relative; height: 0; max-width: 560px; margin: 0 auto; z-index: 1; }
+.ptr .nav {
+  position: absolute; left: 50%; top: 0; width: 52px; height: 52px; margin-left: -26px;
+  transform: translateY(calc(var(--pull) * 1px - 56px)) scale(calc(.6 + min(var(--pull), 64) / 160));
+  opacity: calc(min(var(--pull), 64) / 64);
+}
+#app main { transform: translateY(calc(var(--pull) * 1px)); }
+#app:not(.ptr-drar) main, #app:not(.ptr-drar) .ptr .nav { transition: transform .35s cubic-bezier(.2, .9, .3, 1.15), opacity .25s; }
+.ptr-redo .ptr .nav img { transform: translateY(-3px) rotate(-8deg); }
+.ptr-laddar .ptr .nav img { animation: tanker 1.1s ease-in-out infinite; }
+@keyframes tanker { 50% { transform: translateY(-5px) rotate(4deg); } }
+
 /* Push-kort */
 .pushkort { display: flex; gap: 14px; align-items: center; background: var(--accent-soft); box-shadow: none; }
 .pushkort p { margin: 0; font-size: 14px; }
@@ -217,6 +255,7 @@ details.klart[open] summary { margin-bottom: 8px; }
 .login input.kod { letter-spacing: .4em; text-align: center; font-variant-numeric: tabular-nums; }
 .msg { min-height: 20px; font-size: 14px; color: var(--muted); margin: 4px 0 0; }
 .msg.fel { color: var(--danger); }
+.lank { background: none; border: 0; padding: 8px 0 0; color: var(--muted); font-size: 14px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; justify-self: center; }
 
 /* ---------- Flikar ---------- */
 .tabs {

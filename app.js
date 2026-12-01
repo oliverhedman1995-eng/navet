@@ -4,6 +4,8 @@
 const SB_URL = 'https://eiixsjcqcmgcullkjjhp.supabase.co';
 const SB_KEY = 'sb_publishable_7SINdhqvs28vFJ799dJ9Kw_EqHEfoVL'; // publik nyckel, RLS skyddar datan
 const PUSH_FN = `${SB_URL}/functions/v1/navet-push`;
+const BRIDGE_FN = `${SB_URL}/functions/v1/navet-bridge`;
+const LOGIN_FN = `${SB_URL}/functions/v1/navet-login`;
 const HUSLISTA = 'https://docs.google.com/document/d/1Sb12MB-uS26HlfZicDxwn4135o4CayGztatANpD_HKo/edit';
 
 const params = new URLSearchParams(location.search);
@@ -15,7 +17,8 @@ const $ = (s, el = document) => el.querySelector(s);
 const main = $('#vy');
 
 const VYER = { idag: 'Idag', gora: 'Att göra', mail: 'Mail', handla: 'Handla', hus: 'Huset' };
-const S = { vy: VYER[params.get('vy')] ? params.get('vy') : 'idag', loading: true, todos: [], mail: [], events: [], shopping: [], house: null, brief: null, user: null };
+const S = { vy: VYER[params.get('vy')] ? params.get('vy') : 'idag', loading: true, todos: [], mail: [], events: [], shopping: [], house: null, brief: null, user: null,
+  hus: null, bro: null, husFel: '', fresh: [], refreshing: false }; // hus = dokumentet via bron, bro = true/false/null (okänt)
 let sb = null;
 let lastLoad = 0;
 
@@ -77,7 +80,7 @@ const navHtml = (pose, cls = 'big') => `<div class="nav ${cls}" data-pose="${pos
 function hydrateNavs(root) { root.querySelectorAll('.nav[data-pose]').forEach((n) => setNav(n, n.dataset.pose)); }
 
 function headPose() {
-  if (S.loading) return 'tanker';
+  if (S.loading || S.refreshing) return 'tanker';
   const h = now().getHours();
   switch (S.vy) {
     case 'idag': return h < 5 || h >= 22 ? 'natt' : h < 10 ? 'morgon' : openTodos().length ? 'kalender' : 'klar';
@@ -128,6 +131,25 @@ const api = {
   },
 };
 
+// Navet-bron (navet-bridge -> Apps Script). Demoläget kör mot en låtsaslista i minnet.
+class BroFel extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+async function bro(action, args = {}) {
+  if (DEMO) return demoBro(action, args);
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) throw new BroFel('unauthorized', 'Du är utloggad. Ladda om och logga in.');
+  let res;
+  try {
+    res = await fetch(BRIDGE_FN, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: SB_KEY, Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ action, ...args }),
+    });
+  } catch { throw new BroFel('offline', navigator.onLine ? 'Fick ingen kontakt med Navet-bron.' : 'Du är offline.'); }
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || !j.ok) throw new BroFel(j.code || 'error', j.error || `Navet-bron svarade ${res.status}.`);
+  return j;
+}
+
 function save(p) {
   return p.catch((e) => {
     console.warn('Navet: kunde inte spara', e);
@@ -138,7 +160,7 @@ function save(p) {
 
 async function load() {
   lastLoad = Date.now();
-  if (DEMO) { S.loading = false; render(); return; }
+  if (DEMO) { S.loading = false; render(); if (S.vy === 'hus') loadHus(); return; }
   try {
     await api.load();
   } catch (e) {
@@ -147,6 +169,105 @@ async function load() {
   }
   S.loading = false;
   render();
+  if (S.vy === 'hus') loadHus();
+}
+
+// ---------- Huslistan via bron ----------
+let husPending = 0;
+async function loadHus() {
+  if (husPending) return;
+  try {
+    const { house } = await bro('house.get');
+    if (husPending) return; // en skrivning hann före, den ger färskare läge
+    S.hus = house; S.bro = true; // felrutan ligger kvar tills nästa ändring eller vybyte
+  } catch (e) {
+    if (e.code === 'not_configured') S.bro = false;
+    else S.husFel = `Kunde inte hämta Huslistan. ${e.message}`;
+  }
+  if (S.vy === 'hus') render();
+}
+
+// Optimistisk ändring: mutate() ändrar S.hus direkt, bron bekräftar. Vid fel: tillbaka + felruta.
+function husSkriv(action, args, mutate, undo) {
+  const fore = structuredClone(S.hus);
+  mutate(S.hus); S.husFel = ''; render();
+  husPending++;
+  bro(action, args).then(({ house }) => {
+    if (--husPending === 0) { S.hus = house; render(); }
+    if (undo) toast(undo.text, undo.fn);
+  }).catch((e) => {
+    husPending--;
+    console.warn('Navet: huslistan', e);
+    S.hus = fore;
+    S.husFel = e.code === 'missing' ? `${e.message} Sofie har nog ändrat listan, så den är uppdaterad nu.` : `Det gick inte att ändra Huslistan. ${e.message}`;
+    render();
+    loadHus();
+  });
+}
+
+const husItem = (key) => { const [g, i] = key.split(':').map(Number); return { g: S.hus.groups[g], i, it: S.hus.groups[g]?.items[i] }; };
+
+function husKlar(key) {
+  const { g, it } = husItem(key); if (!it || it.done || it.busy) return;
+  it.busy = true; pip();
+  const strike = S.hus.mode === 'strike';
+  const heading = g.heading, text = it.text;
+  const li = rowOf(key);
+  if (li) li.classList.add('done');
+  setTimeout(() => husSkriv('house.check', { heading, text, done: true },
+    (h) => { const grp = h.groups.find((x) => x.heading === heading); const k = grp.items.findIndex((x) => x.text === text); if (strike) grp.items[k].done = true; else grp.items.splice(k, 1); },
+    { text: `Avbockad: ${text}`, fn: () => (strike ? husOklar(heading, text) : husLagg(heading, text)) }), li && !reduceMotion.matches ? 420 : 0);
+}
+
+function husOklar(heading, text) {
+  husSkriv('house.check', { heading, text, done: false },
+    (h) => { const it = h.groups.find((x) => x.heading === heading)?.items.find((x) => x.text === text); if (it) it.done = false; });
+}
+
+function husBort(key) {
+  const { g, it } = husItem(key); if (!it || it.busy) return;
+  it.busy = true;
+  const heading = g.heading, text = it.text;
+  const run = () => husSkriv('house.remove', { heading, text },
+    (h) => { const grp = h.groups.find((x) => x.heading === heading); grp.items.splice(grp.items.findIndex((x) => x.text === text), 1); },
+    { text: 'Borttagen ur Huslistan', fn: () => husLagg(heading, text) });
+  const li = rowOf(key);
+  if (li) collapse(li, run); else run();
+}
+
+function husLagg(heading, text) {
+  husSkriv('house.add', { heading, text }, (h) => {
+    let grp = h.groups.find((x) => x.heading.toLowerCase() === heading.toLowerCase());
+    if (!grp) h.groups.push(grp = { heading, items: [] });
+    grp.items.push({ text, done: false });
+  });
+}
+
+// ---------- Uppdatera Idag (dra ner eller knappen) ----------
+async function refresh() {
+  if (S.refreshing) return;
+  S.refreshing = true; render(); ptrVisa(true);
+  try {
+    if (DEMO) {
+      await new Promise((r) => setTimeout(r, 1100));
+      S.fresh = demoFresh();
+    } else {
+      const r = await bro('today').catch((e) => {
+        if (e.code !== 'not_configured') toast(`Kunde inte hämta från Google. ${e.message}`);
+        return null;
+      });
+      if (r) {
+        S.fresh = r.fresh_mail || [];
+        if (r.calendar_error || r.mail_error) toast(r.calendar_error ? 'Kalendern gick inte att hämta just nu.' : 'Mailen gick inte att hämta just nu.');
+      }
+      await api.load();
+    }
+  } catch (e) {
+    console.warn('Navet: uppdatera', e);
+    toast(navigator.onLine ? 'Kunde inte uppdatera. Försök igen strax.' : 'Du är offline.');
+  }
+  lastLoad = Date.now();
+  S.refreshing = false; ptrVisa(false); render();
 }
 
 // ---------- Rendering ----------
@@ -240,7 +361,8 @@ function vyIdag() {
     </div>
   </section>
   ${pushKort()}
-  <section class="sec"><h3>Idag</h3><div class="card">${S.loading ? '<p class="empty-line">Hämtar…</p>' : dagLista(0)}</div></section>
+  ${freshMail()}
+  <section class="sec"><h3>Idag <button type="button" data-act="uppdatera" ${S.refreshing ? 'disabled' : ''}>${S.refreshing ? 'Uppdaterar…' : 'Uppdatera'}</button></h3><div class="card">${S.loading ? '<p class="empty-line">Hämtar…</p>' : dagLista(0)}</div></section>
   <section class="sec"><h3>Imorgon · ${esc(imorgon)}</h3><div class="card">${S.loading ? '' : dagLista(1)}</div></section>
   <section class="sec"><h3>Viktigast ${n > 3 ? `<button type="button" data-go="gora">Alla ${n}</button>` : ''}</h3>
     ${n ? `<ul class="list">${open.slice(0, 3).map(todoRow).join('')}</ul>` : `<div class="card"><p class="empty-line">${S.loading ? 'Hämtar…' : 'Inget på listan. Nav är nöjd.'}</p></div>`}
@@ -249,6 +371,17 @@ function vyIdag() {
     <a class="card husmini" href="${HUSLISTA}" target="_blank" rel="noopener">${navHtml('hus', '')}
       <div><b>Huslistan</b><p>${esc(hus || 'Öppna listan i Google Docs.')}</p></div></a>
   </section>`;
+}
+
+function freshMail() {
+  const nya = S.fresh.filter((f) => !S.mail.some((m) => m.gmail_id === f.id));
+  if (!nya.length) return '';
+  return `<section class="sec"><h3>Nytt sedan sist</h3><ul class="card fresh">${nya.map((x) => {
+    const url = safeUrl(x.url), d = x.received_at ? new Date(x.received_at) : null;
+    const nar = d ? (sameDay(d, now()) ? fmtTid.format(d) : 'igår') : '';
+    const inner = `<span class="w"><b>${esc(x.sender || 'Okänd avsändare')}</b><span>${esc(x.subject || '')}</span></span><span class="t">${esc(nar)}</span>`;
+    return `<li>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>` : `<div>${inner}</div>`}</li>`;
+  }).join('')}</ul><p class="hint">Rutinen bedömer dem 07:00 och 19:00.</p></section>`;
 }
 
 function vyGora() {
@@ -300,7 +433,7 @@ function vyHandla() {
   </section>`;
 }
 
-function vyHus() {
+function husLas() {
   const h = S.house;
   const nar = h ? `Sammanfattad ${fmtKort.format(new Date(h.created_at))} kl ${fmtTid.format(new Date(h.created_at))}` : '';
   return `
@@ -310,8 +443,37 @@ function vyHus() {
     <p class="sum">${esc(h?.summary || (S.loading ? 'Hämtar…' : 'Rutinen har inte sammanfattat listan än. Den läser dokumentet 07:00 och 19:00.'))}</p>
     ${h?.open_items != null ? `<p class="muted small">${h.open_items} öppna punkter</p>` : ''}
     <a class="btn wide accent" href="${HUSLISTA}" target="_blank" rel="noopener">Öppna Huslistan ↗</a>
-    <p class="muted small" style="text-align:center;margin:12px 0 0">${esc(nar)}${nar ? ' · ' : ''}Navet läser bara. Listan är Sofies.</p>
+    <p class="muted small" style="text-align:center;margin:12px 0 0">${esc(nar)}${nar ? ' · ' : ''}${S.bro === false ? 'Redigering i appen kräver att Navet-bron installeras.' : S.husFel ? 'Visar rutinens sammanfattning.' : 'Hämtar listan…'}</p>
   </section>`;
+}
+
+function husRow(it, key) {
+  return `<li class="swipe${it.done ? ' done' : ''}" data-id="${key}" data-hus="1">
+    <div class="under" aria-hidden="true"><span class="ja">✓ Klar</span><span class="nej">Ta bort</span></div>
+    <div class="face">
+      <button class="check" type="button" data-act="${it.done ? 'husoklar' : 'husklar'}" aria-label="${it.done ? 'Ångra' : 'Bocka av'}: ${esc(it.text)}">${CHECK}</button>
+      <div class="body"><span class="ttl">${esc(it.text)}</span></div>
+      <button class="x" type="button" data-act="husbort" aria-label="Ta bort: ${esc(it.text)}">×</button>
+    </div></li>`;
+}
+
+function vyHus() {
+  const fel = S.husFel ? `<div class="card felruta" role="alert"><b>Något gick fel</b><p>${esc(S.husFel)}</p></div>` : '';
+  if (!S.hus) return fel + husLas();
+  const rubriker = S.hus.groups.filter((g) => g.heading);
+  const vald = store.get('navet-hus-rubrik');
+  const grupper = S.hus.groups.map((g, gi) => `<section class="sec"><h3>${esc(g.heading.replace(/:$/, '') || 'Övrigt')}</h3>
+    ${g.items.length ? `<ul class="list">${g.items.map((it, ii) => husRow(it, `${gi}:${ii}`)).join('')}</ul>` : '<div class="card"><p class="empty-line">Inget här just nu.</p></div>'}</section>`).join('');
+  return `${fel}
+  <form class="add hus-add" data-form="hus" autocomplete="off">
+    <input name="t" placeholder="Lägg till i Huslistan" aria-label="Ny punkt" maxlength="200" enterkeyhint="done">
+    <select name="r" aria-label="Rubrik">${rubriker.map((g) => `<option value="${esc(g.heading)}"${g.heading === vald ? ' selected' : ''}>${esc(g.heading.replace(/:$/, ''))}</option>`).join('')}<option value="">Ny rubrik…</option></select>
+    <input name="ny" placeholder="Ny rubrik, t.ex. Byggmax" aria-label="Ny rubrik" maxlength="200"${rubriker.length && vald !== '' ? ' hidden' : ''}>
+    <button class="btn" type="submit">Lägg till</button>
+  </form>
+  ${grupper || '<div class="card tomt"><p class="big-t">Huslistan är tom.</p></div>'}
+  <p class="hint">Svep höger för klar, vänster för att ta bort. Ändringarna syns direkt i Google Docs.</p>
+  <a class="hint husdoc" href="${HUSLISTA}" target="_blank" rel="noopener">Öppna i Google Docs ↗</a>`;
 }
 
 // ---------- D4: mikroglädje ----------
@@ -422,6 +584,7 @@ function go(vy) {
   params.set('vy', vy); history.replaceState(null, '', `?${params}`);
   render();
   scrollTo(0, 0);
+  if (vy === 'hus' && S.user && !S.loading) { S.husFel = ''; loadHus(); }
 }
 
 // Klick, formulär och kryssrutor via delegering.
@@ -436,6 +599,10 @@ main.addEventListener('click', (e) => {
     case 'oklar': return uncomplete(id);
     case 'bort': return removeTodo(id);
     case 'push': return enablePush();
+    case 'uppdatera': return refresh();
+    case 'husklar': return husKlar(id);
+    case 'husoklar': { const { g, it } = husItem(id); return it && husOklar(g.heading, it.text); }
+    case 'husbort': return husBort(id);
     case 'rensa': {
       const bort = S.shopping.filter((s) => s.done);
       S.shopping = S.shopping.filter((s) => !s.done); render();
@@ -457,10 +624,19 @@ main.addEventListener('submit', (e) => {
   e.preventDefault();
   const v = f.t.value.trim();
   if (!v) return;
+  if (f.dataset.form === 'hus') {
+    const rubrik = f.r.value || f.ny.value.trim();
+    if (!rubrik) return f.ny.focus();
+    store.set('navet-hus-rubrik', rubrik);
+    f.t.value = '';
+    husLagg(rubrik, v);
+    return $('form[data-form="hus"] input')?.focus();
+  }
   f.t.value = '';
   (f.dataset.form === 'todo' ? addTodo : addShop)(v);
 });
 main.addEventListener('change', (e) => {
+  if (e.target.name === 'r') { const ny = e.target.form.ny; ny.hidden = !!e.target.value; if (!ny.hidden) ny.focus(); return; }
   const id = e.target.dataset.shop;
   if (!id) return;
   const s = S.shopping.find((x) => x.id === id);
@@ -499,12 +675,49 @@ function endDrag() {
   if (d.lock !== 'x') return;
   const th = threshold(d.li);
   d.face.classList.add('back');
-  if (d.dx > th) { d.face.style.transform = ''; complete(d.id); }
-  else if (d.dx < -th) { d.face.style.transform = `translateX(${-d.li.offsetWidth}px)`; removeTodo(d.id); }
+  const hus = d.li.dataset.hus;
+  if (d.dx > th) { d.face.style.transform = ''; (hus ? husKlar : complete)(d.id); }
+  else if (d.dx < -th) { d.face.style.transform = `translateX(${-d.li.offsetWidth}px)`; (hus ? husBort : removeTodo)(d.id); }
   else { d.face.style.transform = ''; setTimeout(() => d.li.classList.remove('r', 'l'), 320); }
 }
 addEventListener('pointerup', endDrag);
 addEventListener('pointercancel', endDrag);
+
+// ---------- Dra ner för att uppdatera (Idag) ----------
+const app = $('#app'), PTR_GO = 64, PTR_MAX = 100;
+let ptr = null;
+function ptrVisa(on) {
+  app.classList.remove('ptr-drar', 'ptr-redo');
+  app.classList.toggle('ptr-laddar', on);
+  app.style.setProperty('--pull', on && S.vy === 'idag' ? PTR_GO : 0);
+}
+addEventListener('touchstart', (e) => {
+  if (S.vy !== 'idag' || !S.user || S.refreshing || scrollY > 0 || e.touches.length !== 1 || document.querySelector('dialog[open]')) return;
+  ptr = { x0: e.touches[0].clientX, y0: e.touches[0].clientY, d: 0, lock: null };
+}, { passive: true });
+addEventListener('touchmove', (e) => {
+  if (!ptr) return;
+  const dx = e.touches[0].clientX - ptr.x0, dy = e.touches[0].clientY - ptr.y0;
+  if (!ptr.lock) {
+    if (Math.hypot(dx, dy) < 8) return;
+    // Bara ett tydligt drag nedåt högst upp på sidan. Allt annat (scroll, svep i sidled) lämnas i fred.
+    ptr.lock = dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.2 && scrollY <= 0 ? 'y' : 'nej';
+    if (ptr.lock === 'y') app.classList.add('ptr-drar');
+  }
+  if (ptr.lock !== 'y') { ptr = null; return; }
+  e.preventDefault();
+  ptr.d = Math.min(PTR_MAX, Math.max(0, dy - 8) * 0.55); // gummiband: halva fingerrörelsen
+  app.style.setProperty('--pull', ptr.d);
+  app.classList.toggle('ptr-redo', ptr.d >= PTR_GO);
+}, { passive: false });
+function ptrSlut() {
+  if (!ptr) return;
+  const go = ptr.lock === 'y' && ptr.d >= PTR_GO;
+  ptr = null;
+  if (go) refresh(); else ptrVisa(false);
+}
+addEventListener('touchend', ptrSlut);
+addEventListener('touchcancel', ptrSlut);
 
 // ---------- Push ----------
 const b64u = (s) => Uint8Array.from(atob((s + '==='.slice((s.length + 3) % 4)).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
@@ -548,7 +761,8 @@ async function refreshMeny() {
   $('#loggaUtBtn').hidden = DEMO;
 }
 
-// ---------- Inloggning (magisk länk + kod, koden behövs i hemskärmsappen) ----------
+// ---------- Inloggning (kod via Telegram, magisk länk som reserv) ----------
+// iOS öppnar länken i mailet redan vid förhandsvisning och förbrukar den, därför är koden förstahandsvalet.
 function renderLogin() {
   S.loading = false;
   $('#rubrik').textContent = 'Navet';
@@ -556,44 +770,65 @@ function renderLogin() {
   main.innerHTML = `<section class="card login">
     ${navHtml('morgon', 'huge')}
     <h2>Välkommen till Navet</h2>
-    <p class="muted">Logga in med din e-post. Du får ett mail med en inloggningslänk.</p>
+    <p class="muted" id="loginText">Skriv din e-post så skickas en kod till din Telegram.</p>
     <form id="epostForm">
-      <input type="email" name="e" autocomplete="email" inputmode="email" required placeholder="din@epost.se" aria-label="E-post">
-      <button class="btn wide" type="submit">Skicka inloggning</button>
+      <input type="email" name="e" autocomplete="email" inputmode="email" required placeholder="din@epost.se" aria-label="E-post" value="${esc(store.get('navet-epost') || '')}">
+      <button class="btn wide" type="submit">Skicka kod till Telegram</button>
       <p class="msg" role="status"></p>
+      <button class="lank" type="button" id="mailLank">Logga in med mail i stället</button>
     </form></section>`;
   hydrateNavs(main);
-  $('#epostForm').addEventListener('submit', async (e) => {
+  const f = $('#epostForm'), msg = f.querySelector('.msg'), knapp = f.querySelector('.btn');
+  const epost = () => f.e.value.trim();
+  const fel = (t) => { knapp.disabled = false; msg.className = 'msg fel'; msg.textContent = t; };
+
+  f.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const f = e.target, email = f.e.value.trim(), msg = f.querySelector('.msg');
-    f.querySelector('button').disabled = true; msg.className = 'msg'; msg.textContent = 'Skickar…';
-    const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } });
-    if (error) { f.querySelector('button').disabled = false; msg.className = 'msg fel'; msg.textContent = error.status === 429 ? 'Vänta en minut och försök igen.' : 'Det gick inte. Stämmer adressen?'; return; }
-    f.outerHTML = `<form id="kodForm">
-      <p class="muted" style="margin:0">Kolla mailen. Tryck på knappen i mailet.</p>
-      <p class="muted" style="margin:0"><b>Från hemskärmen:</b> håll in knappen i mailet → Kopiera länk → klistra in här.</p>
-      <input name="k" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required placeholder="Länk eller kod från mailet" aria-label="Länk eller kod från mailet">
-      <button class="btn wide" type="submit">Logga in</button>
-      <p class="msg" role="status"></p></form>`;
-    $('#kodForm').addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const v = ev.target.k.value.trim(), m2 = ev.target.querySelector('.msg'), knapp = ev.target.querySelector('button');
-      const fel = (t) => { knapp.disabled = false; m2.className = 'msg fel'; m2.textContent = t; };
-      // Kod (om mallen får {{ .Token }}) eller inklistrad länk (…/verify?token=<hash>&type=magiclink).
-      if (/^\d{6,10}$/.test(v)) {
-        knapp.disabled = true;
-        const { error: err } = await sb.auth.verifyOtp({ email, token: v, type: 'email' });
-        if (err) fel('Fel eller gammal kod. Försök igen.');
-        return;
-      }
-      let u = null; try { u = new URL(v); } catch {}
-      const token = u?.searchParams.get('token');
-      if (!token) return fel('Det där är ingen inloggningslänk. Kopiera länken i mailet och försök igen.');
-      knapp.disabled = true; m2.className = 'msg'; m2.textContent = 'Loggar in…';
-      const { error: err } = await sb.auth.verifyOtp({ token_hash: token, type: u.searchParams.get('type') || 'magiclink' });
-      if (err) fel('Länken fungerar inte längre. Den gäller en timme och bara en gång. Ladda om och skicka en ny.');
-    });
+    knapp.disabled = true; msg.className = 'msg'; msg.textContent = 'Skickar…';
+    store.set('navet-epost', epost());
+    try {
+      const r = await fetch(LOGIN_FN, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SB_KEY }, body: JSON.stringify({ email: epost() }) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    } catch (err) {
+      console.warn('Navet: navet-login', err);
+      return fel(navigator.onLine ? 'Det gick inte att skicka koden. Försök igen.' : 'Du är offline.');
+    }
+    kodSteg(epost());
   });
+
+  $('#mailLank').addEventListener('click', async () => {
+    if (!f.e.reportValidity()) return;
+    knapp.disabled = true; msg.className = 'msg'; msg.textContent = 'Skickar mail…';
+    const { error } = await sb.auth.signInWithOtp({ email: epost(), options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } });
+    if (error) return fel(error.status === 429 ? 'Vänta en minut och försök igen.' : 'Det gick inte. Stämmer adressen?');
+    knapp.disabled = false;
+    msg.textContent = 'Kolla mailen och tryck på knappen i mailet. Den öppnar Navet i Safari.';
+  });
+}
+
+function kodSteg(email) {
+  $('#loginText').textContent = 'Om adressen stämmer kommer en kod på Telegram inom några sekunder.';
+  $('#epostForm').outerHTML = `<form id="kodForm">
+    <input class="kod" name="k" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]*" maxlength="10" required placeholder="123456" aria-label="Kod från Telegram" autofocus>
+    <button class="btn wide" type="submit">Logga in</button>
+    <p class="msg" role="status"></p>
+    <button class="lank" type="button" id="nyKod">Skicka en ny kod</button>
+  </form>`;
+  const f = $('#kodForm'), m = f.querySelector('.msg'), knapp = f.querySelector('.btn');
+  const fel = (t) => { knapp.disabled = false; m.className = 'msg fel'; m.textContent = t; };
+  f.k.focus();
+  f.k.addEventListener('input', () => { f.k.value = f.k.value.replace(/\D/g, ''); if (f.k.value.length === 6) f.requestSubmit(); });
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const token = f.k.value.trim();
+    if (!/^\d{6,10}$/.test(token)) return fel('Koden är sex siffror.');
+    knapp.disabled = true; m.className = 'msg'; m.textContent = 'Loggar in…';
+    let { error } = await sb.auth.verifyOtp({ email, token, type: 'magiclink' });
+    if (error) ({ error } = await sb.auth.verifyOtp({ email, token, type: 'email' }));
+    if (error) return fel(error.status === 429 ? 'För många försök. Vänta en stund.' : 'Fel eller gammal kod. Koden gäller en timme och bara en gång.');
+    // onAuthStateChange (SIGNED_IN) startar appen.
+  });
+  $('#nyKod').addEventListener('click', () => renderLogin());
 }
 
 // ---------- Hemskärmsguiden ----------
@@ -636,6 +871,32 @@ function demoData() {
     { id: 's4', item: 'Bananer', done: false, created_at: at(0, 7, 30) },
   ];
   S.house = { summary: 'Sju punkter öppna. Nytt sedan sist: byta packning i köksblandaren. Äldst: måla staketet mot vägen.', open_items: 7, created_at: at(0, 7) };
+}
+
+// Låtsasbro i demoläget: samma svar som Apps Script, med lite fördröjning. ?demo=1&brofel=1 testar felrutan.
+let demoHus = { mode: 'remove', groups: [
+  { heading: 'Clas Ohlson:', items: [{ text: 'Krokar dubbelhäft', done: false }, { text: 'Barnkniv', done: false }] },
+  { heading: 'Lekia', items: [{ text: '-leksaker', done: false }] },
+  { heading: 'Ikea', items: [{ text: 'Lådor', done: false }] },
+] };
+async function demoBro(action, a) {
+  await new Promise((r) => setTimeout(r, 450));
+  if (params.has('brofel') && action !== 'house.get') throw new BroFel('error', 'Demo: bron svarade inte.');
+  const h = structuredClone(demoHus), g = h.groups.find((x) => x.heading.toLowerCase() === (a.heading || '').toLowerCase());
+  const k = g ? g.items.findIndex((x) => x.text === a.text) : -1;
+  if ((action === 'house.check' || action === 'house.remove') && k < 0) throw new BroFel('missing', `Punkten "${a.text}" finns inte längre i Huslistan.`);
+  if (action === 'house.check' && h.mode === 'strike') g.items[k].done = a.done !== false;
+  else if (action === 'house.check' || action === 'house.remove') g.items.splice(k, 1);
+  else if (action === 'house.add') (g || (h.groups.push({ heading: a.heading, items: [] }), h.groups.at(-1))).items.push({ text: a.text, done: false });
+  demoHus = h;
+  return { ok: true, house: structuredClone(h) };
+}
+function demoFresh() {
+  const d = new Date(Date.now() - 25 * 60000).toISOString();
+  return [
+    { id: 'f1', sender: 'Sofie', subject: 'Kan du hämta idag?', url: 'https://mail.google.com/mail/u/0/#inbox/demo4', received_at: d },
+    { id: 'f2', sender: 'Biblioteket', subject: 'Dina lån går ut på fredag', url: 'https://mail.google.com/mail/u/0/#inbox/demo5', received_at: d },
+  ];
 }
 
 // ---------- Start ----------
