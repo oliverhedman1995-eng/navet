@@ -132,6 +132,7 @@ const api = {
 };
 
 // Navet-bron (navet-bridge -> Apps Script). Demoläget kör mot en låtsaslista i minnet.
+const BRO_SAKNAS = 'Navet-bron är inte installerad än (se bridge/INSTALL.md). Tills dess går det inte att redigera Huslistan eller hämta från Google i appen.';
 class BroFel extends Error { constructor(code, msg) { super(msg); this.code = code; } }
 async function bro(action, args = {}) {
   if (DEMO) return demoBro(action, args);
@@ -143,9 +144,15 @@ async function bro(action, args = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', apikey: SB_KEY, Authorization: `Bearer ${session.access_token}` },
       body: JSON.stringify({ action, ...args }),
+      signal: AbortSignal.timeout(30000), // utan tak hänger spinnern för alltid på dåligt nät
     });
-  } catch { throw new BroFel('offline', navigator.onLine ? 'Fick ingen kontakt med Navet-bron.' : 'Du är offline.'); }
+  } catch (e) {
+    if (e?.name === 'TimeoutError') throw new BroFel('timeout', 'Navet-bron svarade inte i tid.');
+    throw new BroFel('offline', navigator.onLine ? 'Fick ingen kontakt med Navet-bron.' : 'Du är offline.');
+  }
   const j = await res.json().catch(() => ({}));
+  // 404 = edge-funktionen är inte deployad, 503 not_configured = Apps Script-URL:en saknas i Vault
+  if (res.status === 404 || j.code === 'not_configured') throw new BroFel('not_configured', BRO_SAKNAS);
   if (!res.ok || !j.ok) throw new BroFel(j.code || 'error', j.error || `Navet-bron svarade ${res.status}.`);
   return j;
 }
@@ -173,79 +180,98 @@ async function load() {
 }
 
 // ---------- Huslistan via bron ----------
-let husPending = 0;
+let husPending = 0, husVer = 0, husLaddar = false;
+const husBusy = new Set(); // punkter med skrivning på väg ("rubrik\ttext"), skyddar mot dubbeltryck
+const husKey = (h, t) => `${h}\t${t}`;
 async function loadHus() {
-  if (husPending) return;
+  if (husPending || husLaddar) return;
+  husLaddar = true;
+  const v = husVer;
   try {
     const { house } = await bro('house.get');
-    if (husPending) return; // en skrivning hann före, den ger färskare läge
-    S.hus = house; S.bro = true; // felrutan ligger kvar tills nästa ändring eller vybyte
+    if (v === husVer) { S.hus = house; S.bro = true; } // en skrivning hann före: dess svar är färskare
   } catch (e) {
-    if (e.code === 'not_configured') S.bro = false;
-    else S.husFel = `Kunde inte hämta Huslistan. ${e.message}`;
+    if (e.code === 'not_configured') { S.bro = false; S.husFel = S.husFel || e.message; }
+    else S.husFel = S.husFel || `Kunde inte hämta Huslistan. ${e.message}`; // behåll ett tidigare, mer specifikt fel
   }
+  husLaddar = false;
   if (S.vy === 'hus') render();
 }
 
-// Optimistisk ändring: mutate() ändrar S.hus direkt, bron bekräftar. Vid fel: tillbaka + felruta.
-function husSkriv(action, args, mutate, undo) {
+// Optimistisk ändring: mutate() ändrar S.hus direkt, bron bekräftar. Vid fel: tillbaka + felruta + omhämtning.
+async function husSkriv(action, args, mutate, undo, busyKey) {
   const fore = structuredClone(S.hus);
-  mutate(S.hus); S.husFel = ''; render();
-  husPending++;
-  bro(action, args).then(({ house }) => {
-    if (--husPending === 0) { S.hus = house; render(); }
+  try { mutate(S.hus); } catch { /* raden finns inte längre lokalt, låt bron avgöra */ }
+  S.husFel = ''; render();
+  husPending++; husVer++;
+  try {
+    const { house } = await bro(action, args);
+    husPending--; husVer++;
+    if (!husPending) { S.hus = house; render(); }
     if (undo) toast(undo.text, undo.fn);
-  }).catch((e) => {
-    husPending--;
+  } catch (e) {
+    husPending--; husVer++;
     console.warn('Navet: huslistan', e);
-    S.hus = fore;
-    S.husFel = e.code === 'missing' ? `${e.message} Sofie har nog ändrat listan, så den är uppdaterad nu.` : `Det gick inte att ändra Huslistan. ${e.message}`;
+    if (!husPending) S.hus = fore; // med fler skrivningar på väg får den sista bron-svaret avgöra
+    S.husFel = e.code === 'missing' ? `${e.message} Sofie har nog ändrat listan, så den är uppdaterad nu.`
+      : e.code === 'not_configured' ? e.message
+      : `Det gick inte att ändra Huslistan. ${e.message}`;
     render();
     loadHus();
-  });
+  } finally {
+    husBusy.delete(busyKey);
+  }
 }
 
 const husItem = (key) => { const [g, i] = key.split(':').map(Number); return { g: S.hus.groups[g], i, it: S.hus.groups[g]?.items[i] }; };
 
+const husGrp = (h, heading) => h.groups.find((x) => x.heading === heading);
+
 function husKlar(key) {
-  const { g, it } = husItem(key); if (!it || it.done || it.busy) return;
-  it.busy = true; pip();
+  const { g, it } = husItem(key); if (!it || it.done) return;
+  const heading = g.heading, text = it.text, bk = husKey(heading, text);
+  if (husBusy.has(bk)) return;
+  husBusy.add(bk); pip();
   const strike = S.hus.mode === 'strike';
-  const heading = g.heading, text = it.text;
   const li = rowOf(key);
   if (li) li.classList.add('done');
   setTimeout(() => husSkriv('house.check', { heading, text, done: true },
-    (h) => { const grp = h.groups.find((x) => x.heading === heading); const k = grp.items.findIndex((x) => x.text === text); if (strike) grp.items[k].done = true; else grp.items.splice(k, 1); },
-    { text: `Avbockad: ${text}`, fn: () => (strike ? husOklar(heading, text) : husLagg(heading, text)) }), li && !reduceMotion.matches ? 420 : 0);
+    (h) => { const grp = husGrp(h, heading); const k = grp ? grp.items.findIndex((x) => x.text === text) : -1; if (k < 0) return; if (strike) grp.items[k].done = true; else grp.items.splice(k, 1); },
+    { text: `Avbockad: ${text}`, fn: () => (strike ? husOklar(heading, text) : husLagg(heading, text)) }, bk), li && !reduceMotion.matches ? 420 : 0);
 }
 
 function husOklar(heading, text) {
   husSkriv('house.check', { heading, text, done: false },
-    (h) => { const it = h.groups.find((x) => x.heading === heading)?.items.find((x) => x.text === text); if (it) it.done = false; });
+    (h) => { const it = husGrp(h, heading)?.items.find((x) => x.text === text); if (it) it.done = false; });
 }
 
 function husBort(key) {
-  const { g, it } = husItem(key); if (!it || it.busy) return;
-  it.busy = true;
-  const heading = g.heading, text = it.text;
+  const { g, it } = husItem(key); if (!it) return;
+  const heading = g.heading, text = it.text, bk = husKey(heading, text);
+  if (husBusy.has(bk)) return;
+  husBusy.add(bk);
   const run = () => husSkriv('house.remove', { heading, text },
-    (h) => { const grp = h.groups.find((x) => x.heading === heading); grp.items.splice(grp.items.findIndex((x) => x.text === text), 1); },
-    { text: 'Borttagen ur Huslistan', fn: () => husLagg(heading, text) });
+    (h) => { const grp = husGrp(h, heading); const k = grp ? grp.items.findIndex((x) => x.text === text) : -1; if (k >= 0) grp.items.splice(k, 1); },
+    { text: 'Borttagen ur Huslistan', fn: () => husLagg(heading, text) }, bk);
   const li = rowOf(key);
   if (li) collapse(li, run); else run();
 }
 
 function husLagg(heading, text) {
+  const bk = husKey(heading.toLowerCase(), text);
+  if (husBusy.has(bk)) return; // dubbelsparning (dubbeltryck på Lägg till)
+  husBusy.add(bk);
   husSkriv('house.add', { heading, text }, (h) => {
     let grp = h.groups.find((x) => x.heading.toLowerCase() === heading.toLowerCase());
     if (!grp) h.groups.push(grp = { heading, items: [] });
     grp.items.push({ text, done: false });
-  });
+  }, null, bk);
 }
 
 // ---------- Uppdatera Idag (dra ner eller knappen) ----------
 async function refresh() {
   if (S.refreshing) return;
+  if (!navigator.onLine && !DEMO) { ptrVisa(false); return toast('Du är offline. Idag uppdateras när nätet är tillbaka.'); }
   S.refreshing = true; render(); ptrVisa(true);
   try {
     if (DEMO) {
@@ -253,7 +279,8 @@ async function refresh() {
       S.fresh = demoFresh();
     } else {
       const r = await bro('today').catch((e) => {
-        if (e.code !== 'not_configured') toast(`Kunde inte hämta från Google. ${e.message}`);
+        S.bro = e.code === 'not_configured' ? false : S.bro;
+        toast(e.code === 'not_configured' ? e.message : `Kunde inte hämta från Google. ${e.message}`);
         return null;
       });
       if (r) {
@@ -282,6 +309,7 @@ function render() {
   $('#badgeGora').hidden = !n; $('#badgeGora').textContent = n;
   $('#badgeMail').hidden = !m; $('#badgeMail').textContent = m;
   setNav($('#navHead'), headPose());
+  main.setAttribute('aria-busy', S.refreshing ? 'true' : 'false');
   main.innerHTML = ({ idag: vyIdag, gora: vyGora, mail: vyMail, handla: vyHandla, hus: vyHus })[S.vy]();
   hydrateNavs(main);
 }
@@ -622,11 +650,13 @@ main.addEventListener('submit', (e) => {
   const f = e.target.closest('form[data-form]');
   if (!f) return;
   e.preventDefault();
-  const v = f.t.value.trim();
+  const v = f.t.value.replace(/\s+/g, ' ').trim(); // samma blankstegsregler som bron, annars matchar inte avbockning
   if (!v) return;
   if (f.dataset.form === 'hus') {
-    const rubrik = f.r.value || f.ny.value.trim();
+    let rubrik = f.r.value || f.ny.value.replace(/\s+/g, ' ').trim();
     if (!rubrik) return f.ny.focus();
+    const norm = (x) => x.replace(/:$/, '').toLowerCase();
+    rubrik = S.hus?.groups.find((g) => g.heading && norm(g.heading) === norm(rubrik))?.heading || rubrik; // "Byggmax" hamnar under "Byggmax:"
     store.set('navet-hus-rubrik', rubrik);
     f.t.value = '';
     husLagg(rubrik, v);
@@ -692,6 +722,7 @@ function ptrVisa(on) {
   app.style.setProperty('--pull', on && S.vy === 'idag' ? PTR_GO : 0);
 }
 addEventListener('touchstart', (e) => {
+  if (ptr && e.touches.length > 1) { ptr = null; ptrVisa(false); return; } // två fingrar: avbryt draget
   if (S.vy !== 'idag' || !S.user || S.refreshing || scrollY > 0 || e.touches.length !== 1 || document.querySelector('dialog[open]')) return;
   ptr = { x0: e.touches[0].clientX, y0: e.touches[0].clientY, d: 0, lock: null };
 }, { passive: true });
