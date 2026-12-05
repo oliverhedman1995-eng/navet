@@ -4,6 +4,7 @@
 // vilka adresser som finns. Inget mail skickas (admin.generateLink skapar bara länken och koden).
 // Rate limit: 1 kod per minut, 5 per timme (navet_login_log).
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
+import { normEmail, redact } from "./validate.ts";
 
 const OWNER = "67303efe-181a-4aab-aafe-ce2a0f8c568c";
 const CHAT_ID = 8290401348;
@@ -40,10 +41,10 @@ async function sendCode(norm: string) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: CHAT_ID, text: `🔑 Navet-kod: ${otp} (gäller 1 h)` }),
       signal: AbortSignal.timeout(10000),
-    }).then((r) => r.json()).catch((e) => ({ ok: false, description: String(e) }));
+    }).then((r) => r.json()).catch((e) => ({ ok: false, description: redact(String(e), String(token)) }));
     console.log(`telegram ok:${tg.ok}`, tg.ok ? "" : tg.description);
   } catch (e) {
-    console.error("navet-login", (e as Error).message);
+    console.error("navet-login", redact((e as Error).message, ""));
   }
 }
 
@@ -61,9 +62,10 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   if (req.method !== "POST") return json({ ok: false, error: "Bara POST." }, 405);
 
+  if (Number(req.headers.get("content-length") ?? 0) > 1024) return json({ ok: false, error: "För stor begäran." }, 413);
   const { email } = await req.json().catch(() => ({}));
-  const norm = typeof email === "string" ? email.trim().toLowerCase() : "";
-  if (!norm || norm.length > 254 || !norm.includes("@")) return json({ ok: false, error: "Ange en e-postadress." }, 400);
+  const norm = normEmail(email);
+  if (!norm) return json({ ok: false, error: "Ange en e-postadress." }, 400);
 
   EdgeRuntime.waitUntil(sendCode(norm));
   return json(GENERIC);
