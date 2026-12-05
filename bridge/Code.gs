@@ -211,3 +211,16 @@ function mailRecent_() {
   });
   return { ok: true, mail: mail };
 }
+
+// ---------- Installationskontroll ----------
+// Kör en gång i editorn (välj kontrollera i listan, tryck Kör). Då ber Google om behörigheterna,
+// och loggen visar om allt är på plats innan du distribuerar.
+function kontrollera() {
+  var ok = true;
+  function rad(namn, fn) { try { Logger.log('OK    ' + namn + (fn() || '')); } catch (e) { ok = false; Logger.log('FEL   ' + namn + ': ' + e.message); } }
+  rad('Hemlighet (NAVET_SECRET)', function () { if (!PropertiesService.getScriptProperties().getProperty('NAVET_SECRET')) throw new Error('saknas, lägg till den under Skriptegenskaper'); });
+  rad('Huslistan', function () { return ' (' + readHouse_(DocumentApp.openById(DOC_ID)).groups.length + ' rubriker)'; });
+  rad('Kalender', function () { return ' (' + calendarGet_().events.length + ' händelser idag och imorgon)'; });
+  rad('Mail', function () { return ' (' + mailRecent_().mail.length + ' olästa)'; });
+  Logger.log(ok ? 'Allt klart. Gå vidare och distribuera.' : 'Något saknas, se FEL ovan.');
+}
