@@ -21,6 +21,8 @@ function doPost(e) {
       case 'house.check': return out_(houseWrite_(function (doc) { return houseCheck_(doc, text_(req.heading, true), text_(req.text), req.done !== false); }));
       case 'house.remove': return out_(houseWrite_(function (doc) { return houseRemove_(doc, text_(req.heading, true), text_(req.text)); }));
       case 'calendar.get': return out_(calendarGet_());
+      case 'calendar.add': return out_(calendarAdd_(req));
+      case 'calendar.remove': return out_(calendarRemove_(req));
       case 'mail.recent': return out_(mailRecent_());
       default: return out_({ ok: false, code: 'bad_action', error: 'Okänd action: ' + String(req.action).slice(0, 40) });
     }
@@ -173,20 +175,55 @@ function calendarGet_() {
     (res.items || []).forEach(function (ev) {
       var me = (ev.attendees || []).filter(function (a) { return a.self; })[0];
       if (ev.status === 'cancelled' || (me && me.responseStatus === 'declined')) return;
-      var allDay = !!(ev.start && ev.start.date);
-      events.push({
-        id: ev.id,
-        title: ev.summary || '(utan titel)',
-        starts_at: allDay ? Utilities.parseDate(ev.start.date, TZ, 'yyyy-MM-dd').toISOString() : ev.start.dateTime,
-        ends_at: allDay ? Utilities.parseDate(ev.end.date, TZ, 'yyyy-MM-dd').toISOString() : (ev.end && ev.end.dateTime) || null,
-        all_day: allDay,
-        location: ev.location || null,
-        url: ev.htmlLink || null,
-      });
+      events.push(event_(ev));
     });
     pageToken = res.nextPageToken;
   } while (pageToken);
   return { ok: true, from: from.toISOString(), to: to.toISOString(), events: events };
+}
+
+function event_(ev) {
+  var allDay = !!(ev.start && ev.start.date);
+  return {
+    id: ev.id,
+    title: ev.summary || '(utan titel)',
+    starts_at: allDay ? Utilities.parseDate(ev.start.date, TZ, 'yyyy-MM-dd').toISOString() : ev.start.dateTime,
+    ends_at: allDay ? Utilities.parseDate(ev.end.date, TZ, 'yyyy-MM-dd').toISOString() : (ev.end && ev.end.dateTime) || null,
+    all_day: allDay,
+    location: ev.location || null,
+    url: ev.htmlLink || null,
+  };
+}
+
+// Ny händelse i primärkalendern från appens skrivfält. date 'yyyy-MM-dd', time/end 'HH:mm' eller tomma (heldag).
+// Utan sluttid blir det en timme. Märks med navet=1 så att calendarRemove_ bara kan ta bort Navets egna händelser.
+function calendarAdd_(req) {
+  if (typeof Calendar === 'undefined') fail_('no_calendar_api', 'Lägg till tjänsten Google Calendar API i skriptet (Tjänster +).');
+  var title = text_(req.title), date = String(req.date || ''), time = String(req.time || ''), end = String(req.end || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^(\d{2}:\d{2})?$/.test(time) || !/^(\d{2}:\d{2})?$/.test(end)) fail_('bad_input', 'Ogiltigt datum eller klockslag.');
+  var res = { summary: title, extendedProperties: { private: { navet: '1' } } };
+  if (time) {
+    var start = Utilities.parseDate(date + ' ' + time, TZ, 'yyyy-MM-dd HH:mm');
+    var slut = end ? Utilities.parseDate(date + ' ' + end, TZ, 'yyyy-MM-dd HH:mm') : null;
+    if (!slut || slut <= start) slut = new Date(start.getTime() + 3600 * 1000);
+    res.start = { dateTime: start.toISOString() }; res.end = { dateTime: slut.toISOString() };
+  } else {
+    var nasta = new Date(Utilities.parseDate(date, TZ, 'yyyy-MM-dd').getTime() + 36 * 3600 * 1000);
+    res.start = { date: date }; res.end = { date: Utilities.formatDate(nasta, TZ, 'yyyy-MM-dd') };
+  }
+  return { ok: true, event: event_(Calendar.Events.insert(res, 'primary')) };
+}
+
+function calendarRemove_(req) {
+  if (typeof Calendar === 'undefined') fail_('no_calendar_api', 'Lägg till tjänsten Google Calendar API i skriptet (Tjänster +).');
+  var id = String(req.id || '');
+  if (!/^[\w-]{1,1024}$/.test(id)) fail_('bad_input', 'Ogiltigt id.');
+  var ev;
+  try { ev = Calendar.Events.get('primary', id); } catch (err) { fail_('missing', 'Händelsen finns inte längre i kalendern.'); }
+  var p = ev.extendedProperties && ev.extendedProperties.private;
+  if (!p || p.navet !== '1') fail_('forbidden', 'Navet tar bara bort händelser som Navet själv har lagt in.');
+  if (ev.status !== 'cancelled') Calendar.Events.remove('primary', id);
+  return { ok: true };
 }
 
 // ---------- Mail ----------

@@ -1,6 +1,6 @@
 // Navet service worker: offline-skal + web push.
-const SHELL = 'navet-skal-v3';
-const FILES = ['./', './index.html', './app.css', './app.js', './manifest.json'];
+const SHELL = 'navet-skal-v4';
+const FILES = ['./', './index.html', './app.css', './app.js', './sortera.js', './manifest.json'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
