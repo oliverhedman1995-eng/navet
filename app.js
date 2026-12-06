@@ -16,8 +16,8 @@ const standalone = matchMedia('(display-mode: standalone)').matches || navigator
 const $ = (s, el = document) => el.querySelector(s);
 const main = $('#vy');
 
-const VYER = { idag: 'Idag', gora: 'Att göra', mail: 'Mail', handla: 'Handla', hus: 'Huset' };
-const S = { vy: VYER[params.get('vy')] ? params.get('vy') : 'idag', loading: true, todos: [], mail: [], events: [], shopping: [], house: null, brief: null, user: null,
+const VYER = { idag: 'Idag', gora: 'Att göra', mail: 'Mail', handla: 'Mat', hus: 'Huset', listor: 'Listor' };
+const S = { vy: VYER[params.get('vy')] ? params.get('vy') : 'idag', loading: true, todos: [], mail: [], events: [], shopping: [], menu: [], lists: [], house: null, brief: null, user: null,
   hus: null, bro: null, husFel: '', fresh: [], refreshing: false }; // hus = dokumentet via bron, bro = true/false/null (okänt)
 let sb = null;
 let lastLoad = 0;
@@ -40,6 +40,9 @@ const fmtTid = new Intl.DateTimeFormat('sv-SE', { hour: '2-digit', minute: '2-di
 const fmtDag = new Intl.DateTimeFormat('sv-SE', { weekday: 'long', day: 'numeric', month: 'long' });
 const fmtKort = new Intl.DateTimeFormat('sv-SE', { weekday: 'short', day: 'numeric', month: 'short' });
 const fmtVeckodag = new Intl.DateTimeFormat('sv-SE', { weekday: 'long' });
+const pad = (n) => String(n).padStart(2, '0');
+const isoDag = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const mandag = (d) => dayStart(d, -((d.getDay() + 6) % 7));
 const ORD = ['Inga', 'En', 'Två', 'Tre', 'Fyra', 'Fem', 'Sex', 'Sju', 'Åtta', 'Nio', 'Tio'];
 const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
@@ -88,6 +91,7 @@ function headPose() {
     case 'mail': return S.mail.length ? 'mail' : 'tanker';
     case 'handla': return 'handla';
     case 'hus': return 'hus';
+    case 'listor': return 'klar';
   }
   return 'tanker';
 }
@@ -108,19 +112,23 @@ const api = {
       sb.from('navet_shopping').select('*').order('created_at'),
       sb.from('navet_house_summary').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle(),
       sb.from('navet_briefs').select('greeting, kind, created_at').order('created_at', { ascending: false }).limit(1).maybeSingle(),
+      sb.from('navet_menu').select('*').gte('week_start', isoDag(mandag(now()))).order('week_start').order('day'),
+      sb.from('navet_lists').select('*').order('created_at'),
     ]);
     const fel = res.find((r) => r.error);
     if (fel) throw fel.error;
-    [S.todos, S.mail, S.events, S.shopping, S.house, S.brief] = res.map((r) => r.data);
+    [S.todos, S.mail, S.events, S.shopping, S.house, S.brief, S.menu, S.lists] = res.map((r) => r.data);
   },
   async patch(table, id, fields) {
     if (DEMO) return;
     const { error } = await sb.from(table).update(fields).eq('id', id);
     if (error) throw error;
   },
-  async insert(table, row) {
-    if (DEMO) return { ...row, id: crypto.randomUUID(), created_at: new Date().toISOString() };
-    const { data, error } = await sb.from(table).insert(row).select().single();
+  async insert(table, rows) { // ett objekt -> en rad tillbaka, en lista -> en lista
+    const many = Array.isArray(rows);
+    if (DEMO) { const f = (r) => ({ done: false, ...r, id: crypto.randomUUID(), created_at: new Date().toISOString() }); return many ? rows.map(f) : f(rows); }
+    const q = sb.from(table).insert(rows).select();
+    const { data, error } = await (many ? q : q.single());
     if (error) throw error;
     return data;
   },
@@ -310,7 +318,7 @@ function render() {
   $('#badgeMail').hidden = !m; $('#badgeMail').textContent = m;
   setNav($('#navHead'), headPose());
   main.setAttribute('aria-busy', S.refreshing ? 'true' : 'false');
-  main.innerHTML = ({ idag: vyIdag, gora: vyGora, mail: vyMail, handla: vyHandla, hus: vyHus })[S.vy]();
+  main.innerHTML = ({ idag: vyIdag, gora: vyGora, mail: vyMail, handla: vyHandla, hus: vyHus, listor: vyListor })[S.vy]();
   hydrateNavs(main);
 }
 
@@ -379,6 +387,7 @@ function vyIdag() {
   const open = openTodos(), n = open.length, m = S.mail.length, h = S.shopping.filter((s) => !s.done).length;
   const imorgon = fmtVeckodag.format(dayStart(now(), 1));
   const hus = S.house?.summary;
+  const middag = menyPa(now());
   return `
   <section class="card hello">
     <p class="greet">${esc(halsning())}</p>
@@ -386,6 +395,7 @@ function vyIdag() {
       <button class="chip" type="button" data-go="gora"><i></i>${n} att göra</button>
       <button class="chip" type="button" data-go="mail"><i></i>${m} mail väntar</button>
       <button class="chip" type="button" data-go="handla"><i></i>${h} att handla</button>
+      ${middag ? `<button class="chip" type="button" data-go="handla"><i></i>Middag: ${esc(middag.dish)}</button>` : ''}
     </div>
   </section>
   ${pushKort()}
@@ -418,10 +428,6 @@ function vyGora() {
     ? `<ul class="list">${open.map(todoRow).join('')}</ul><p class="hint">Svep höger när det är klart, vänster för att ta bort.</p>`
     : `<div class="card tomt">${navHtml('klar', 'huge')}<p class="big-t">Allt klart.</p><p class="muted">Nav firar. Du kan också göra det.</p></div>`;
   return `
-  <form class="add" data-form="todo" autocomplete="off">
-    <input name="t" placeholder="Lägg till en uppgift" aria-label="Ny uppgift" maxlength="300" enterkeyhint="done">
-    <button class="btn" type="submit">Lägg till</button>
-  </form>
   <section class="sec"><h3>Att göra</h3>${S.loading ? '<div class="card"><p class="empty-line">Hämtar…</p></div>' : lista}</section>
   ${klart.length ? `<details class="klart"><summary>Klart (${klart.length})</summary><ul class="list">${klart.map(todoRow).join('')}</ul></details>` : ''}`;
 }
@@ -449,16 +455,14 @@ function vyHandla() {
   const klara = S.shopping.filter((s) => s.done).length;
   const items = [...S.shopping].sort((a, b) => (a.done - b.done) || (a.created_at < b.created_at ? -1 : 1));
   return `
-  <form class="add" data-form="shop" autocomplete="off">
-    <input name="t" placeholder="Mjölk, kaffe, batterier…" aria-label="Ny vara" maxlength="120" enterkeyhint="done">
-    <button class="btn" type="submit">Lägg till</button>
-  </form>
   <section class="sec"><h3>Handlingslistan ${klara ? `<button type="button" data-act="rensa">Rensa avbockade (${klara})</button>` : ''}</h3>
   ${items.length ? `<ul class="card shop">${items.map((s) => `<li><label>
       <input type="checkbox" data-shop="${esc(s.id)}" ${s.done ? 'checked' : ''}>
       <span class="check" aria-hidden="true">${CHECK}</span><span>${esc(s.item)}</span></label></li>`).join('')}</ul>`
-    : `<div class="card tomt">${navHtml('handla', 'huge')}<p class="big-t">Listan är tom.</p><p class="muted">Skriv det du behöver ovanför.</p></div>`}
-  </section>`;
+    : `<div class="card tomt">${navHtml('handla', 'huge')}<p class="big-t">Listan är tom.</p><p class="muted">Skriv det du behöver i fältet högst upp.</p></div>`}
+  </section>
+  ${menyVecka(mandag(now()), 'Veckans meny')}
+  ${S.menu.some((m) => m.week_start === isoDag(dayStart(mandag(now()), 7))) ? menyVecka(dayStart(mandag(now()), 7), 'Nästa vecka') : ''}`;
 }
 
 function husLas() {
@@ -592,18 +596,200 @@ function removeTodo(id) {
   toast('Borttagen', () => { t.deleted = false; save(api.patch('navet_todos', id, { deleted: false })); render(); });
 }
 
-async function addTodo(title) {
-  const tmp = { id: `tmp-${Date.now()}`, title, source: 'manuell', done: false, deleted: false, important: false, created_at: new Date().toISOString() };
-  S.todos.push(tmp); render(); $('form[data-form="todo"] input')?.focus();
-  try { Object.assign(tmp, await api.insert('navet_todos', { title, source: 'manuell' })); render(); $('form[data-form="todo"] input')?.focus(); }
-  catch (e) { S.todos = S.todos.filter((t) => t !== tmp); save(Promise.reject(e)); }
+// ---------- Skrivfältet: skriv vad som helst, Navet sorterar (sortera.js) ----------
+// Det som skapas visas i ett kvitto med Ångra och Flytta. Osäkert sparas inte förrän Oliver valt.
+// Vid fel läggs texten tillbaka i fältet, så inget skrivet försvinner.
+const MAL = { gora: 'Att göra', handla: 'Handla', kalender: 'Kalendern', meny: 'Veckomenyn', hus: 'Huslistan', lista: 'Listor' };
+const lart = () => { try { return JSON.parse(store.get('navet-lart') || '{}'); } catch { return {}; } };
+function lar(orig, r) { // minns valet för exakt samma text, högst 300 st
+  const l = lart(), k = sortera.norm(orig);
+  delete l[k]; l[k] = { to: r.to, heading: r.heading, list: r.list };
+  Object.keys(l).slice(0, -300).forEach((x) => delete l[x]);
+  store.set('navet-lart', JSON.stringify(l));
+}
+const listNamn = () => [...new Set(['Presenter', ...S.lists.map((x) => x.list)])];
+const datumText = (d, t) => `${fmtKort.format(new Date(`${d}T12:00:00`))}${t ? ` kl ${t}` : ''}`;
+const menyPa = (d) => S.menu.find((m) => m.week_start === isoDag(mandag(d)) && m.day === ((d.getDay() + 6) % 7) + 1);
+const husRubrik = (want) => S.hus?.groups.find((g) => g.heading && g.heading.replace(/:$/, '').toLowerCase() === want.replace(/:$/, '').toLowerCase())?.heading || want;
+
+async function nyTodo(title, due, note) {
+  const row = await api.insert('navet_todos', { title: title.slice(0, 300), source: 'manuell', due: due || null, note: note || null });
+  S.todos.push({ deleted: false, important: false, ...row });
+  return { to: 'gora', text: `Att göra: ${title}${due ? `, ${datumText(due)}` : ''}${note ? ` (${note})` : ''}`,
+    undo: async () => { await api.remove('navet_todos', [row.id]); S.todos = S.todos.filter((t) => t.id !== row.id); } };
 }
 
-async function addShop(item) {
-  const tmp = { id: `tmp-${Date.now()}`, item, done: false, created_at: new Date().toISOString() };
-  S.shopping.push(tmp); render(); $('form[data-form="shop"] input')?.focus();
-  try { Object.assign(tmp, await api.insert('navet_shopping', { item })); render(); $('form[data-form="shop"] input')?.focus(); }
-  catch (e) { S.shopping = S.shopping.filter((s) => s !== tmp); save(Promise.reject(e)); }
+async function skapa(r) {
+  switch (r.to) {
+    case 'gora': return nyTodo(r.title, r.due);
+    case 'handla': {
+      const rows = await api.insert('navet_shopping', r.items.map((item) => ({ item: item.slice(0, 120) })));
+      S.shopping.push(...rows);
+      return { text: `Handla: ${r.items.join(', ')}`, undo: async () => { await api.remove('navet_shopping', rows.map((x) => x.id)); S.shopping = S.shopping.filter((x) => !rows.includes(x)); } };
+    }
+    case 'lista': {
+      const row = await api.insert('navet_lists', { list: r.list.slice(0, 40), text: r.title.slice(0, 200) });
+      S.lists.push(row);
+      return { text: `${r.list}: ${r.title}`, undo: async () => { await api.remove('navet_lists', [row.id]); S.lists = S.lists.filter((x) => x !== row); } };
+    }
+    case 'meny': {
+      let d = r.date ? new Date(`${r.date}T12:00:00`) : null;
+      for (let i = 0; !d && i < 14; i++) if (!menyPa(dayStart(now(), i))) d = dayStart(now(), i); // första lediga kväll
+      d ||= dayStart(now());
+      const week_start = isoDag(mandag(d)), day = ((d.getDay() + 6) % 7) + 1, dish = r.title.slice(0, 200);
+      const text = `Veckomenyn, ${fmtVeckodag.format(d)} ${d.getDate()}/${d.getMonth() + 1}: ${dish}`;
+      const fore = menyPa(d);
+      if (fore) { // en rätt per dag: ersätt, och Ångra lägger tillbaka den gamla
+        const gammal = fore.dish;
+        await api.patch('navet_menu', fore.id, { dish }); fore.dish = dish;
+        return { text: `${text} (ersatte ${gammal})`, undo: async () => { await api.patch('navet_menu', fore.id, { dish: gammal }); fore.dish = gammal; } };
+      }
+      const row = await api.insert('navet_menu', { week_start, day, dish });
+      S.menu.push(row);
+      return { text, undo: async () => { await api.remove('navet_menu', [row.id]); S.menu = S.menu.filter((m) => m !== row); } };
+    }
+    case 'hus': {
+      const heading = husRubrik(r.heading || 'Att fixa'), text = r.title.slice(0, 200), namn = heading.replace(/:$/, '');
+      try {
+        husVer++;
+        S.hus = (await bro('house.add', { heading, text })).house; S.bro = true;
+      } catch (e) {
+        if (e.code !== 'not_configured') throw e;
+        S.bro = false;
+        return { ...await nyTodo(text, null, `till Huslistan, ${namn}`), text: `Huslistan nås inte än (Navet-bron saknas), så det ligger i Att göra: ${text}` };
+      }
+      return { text: `Huslistan, ${namn}: ${text}`, undo: async () => { husVer++; S.hus = (await bro('house.remove', { heading, text })).house; } };
+    }
+    case 'kalender': {
+      try {
+        const { event } = await bro('calendar.add', { title: r.title.slice(0, 200), date: r.date, time: r.time || '', end: r.end || '' });
+        S.events.push(event);
+        return { text: `Kalendern: ${r.title}, ${datumText(r.date, r.time)}`, undo: async () => { await bro('calendar.remove', { id: event.gcal_id }); S.events = S.events.filter((x) => x !== event); } };
+      } catch (e) {
+        if (e.code !== 'not_configured') throw e;
+        S.bro = false;
+        const t = await nyTodo(r.title, r.date, r.time ? `kl ${r.time}${r.end ? `–${r.end}` : ''}` : null);
+        return { ...t, text: `Kalendern nås inte än (Navet-bron saknas), så det ligger i Att göra: ${r.title}, ${datumText(r.date, r.time)}` };
+      }
+    }
+  }
+  throw new Error('Okänt mål.');
+}
+
+let kv = null; // kvittot: { orig, r, text, undo } | { orig, r, fraga } | { orig, fel } ; busy/listval som tillägg
+const kvEl = $('#kvitto');
+function renderKvitto() {
+  kvEl.hidden = !kv;
+  if (!kv) { kvEl.innerHTML = ''; return; }
+  const stang = '<button class="x" type="button" data-kv="stang" aria-label="Stäng">×</button>';
+  const mal = (skip) => Object.entries(MAL).filter(([k]) => k !== skip).map(([k, v]) => `<button class="chip" type="button" data-till="${k}">${v}</button>`).join('');
+  let html;
+  if (kv.busy) html = '<p class="muted">Sparar…</p>';
+  else if (kv.fel) html = `<div class="rad"><p class="fel">${esc(kv.fel)}</p>${stang}</div>`;
+  else if (kv.listval) {
+    html = `<div class="rad"><p><b>Vilken lista?</b></p>${stang}</div>
+      <div class="chips">${listNamn().map((n) => `<button class="chip" type="button" data-lista="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+      <form data-kv="nylista"><input name="n" maxlength="40" placeholder="Ny lista, t.ex. Packlista" aria-label="Namn på ny lista"><button class="btn" type="submit">Välj</button></form>`;
+  } else if (kv.fraga) {
+    const f = kv.r.forslag;
+    html = `<div class="rad"><p><b>Var ska ”${esc(kv.orig)}” hamna?</b></p>${stang}</div>
+      <div class="chips">${f ? `<button class="chip forslag" type="button" data-lista="${esc(f.list)}" data-text="${esc(f.title)}">Ny lista: ${esc(f.list)}</button>` : ''}${mal()}</div>`;
+  } else {
+    html = `<div class="rad"><p>✓ ${esc(kv.text)}</p>${stang}</div>
+      <div class="chips"><span class="muted small">Fel ställe? Flytta till</span>${mal(kv.r.to)}<button class="chip" type="button" data-kv="angra">Ångra</button></div>`;
+  }
+  kvEl.innerHTML = html;
+}
+
+function aterstall(orig) { const f = $('#snabb'); if (!f.t.value) f.t.value = orig; } // inget skrivet får försvinna
+
+async function spara(orig, r, valt) {
+  kv = { orig, r, busy: true }; renderKvitto();
+  try {
+    const res = await skapa(r);
+    kv = { orig, ...res, r: { ...r, to: res.to || r.to } };
+    if (valt) lar(orig, r);
+  } catch (e) {
+    console.warn('Navet: skrivfältet', e);
+    aterstall(orig);
+    kv = { orig, fel: `Kunde inte spara${e.message ? `: ${e.message}` : ''}. Texten ligger kvar i fältet.` };
+  }
+  render(); renderKvitto();
+}
+
+async function flytta(to, list, text) {
+  const { orig, undo } = kv;
+  const r = sortera(text || orig, { idag: now(), listor: listNamn(), tvinga: to });
+  if (list) r.list = list;
+  if (undo) {
+    kv.busy = true; renderKvitto();
+    try { await undo(); } catch (e) {
+      console.warn('Navet: flytta', e);
+      kv = { orig, fel: `Kunde inte flytta, det ligger kvar där det var. ${e.message || ''}` };
+      render(); return renderKvitto();
+    }
+  }
+  spara(orig, r, true);
+}
+
+$('#snabb').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.target, orig = f.t.value.replace(/\s+/g, ' ').trim();
+  if (!orig || kv?.busy) return;
+  const r = sortera(orig, { idag: now(), listor: listNamn(), lart: lart() });
+  f.t.value = '';
+  if (r.sure) return spara(orig, r);
+  kv = { orig, r, fraga: true }; renderKvitto();
+});
+kvEl.addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b || !kv || kv.busy) return;
+  if (b.dataset.kv === 'stang') {
+    if (kv.fraga || kv.listval && !kv.undo) aterstall(kv.orig); // inte sparat än: tillbaka i fältet
+    kv = null; return renderKvitto();
+  }
+  if (b.dataset.kv === 'angra') {
+    const { undo, orig } = kv;
+    kv.busy = true; renderKvitto();
+    try { await undo(); kv = null; aterstall(orig); toast('Ångrat. Texten ligger kvar i fältet.'); }
+    catch (err) { console.warn('Navet: ångra', err); kv = { orig, fel: `Kunde inte ångra. ${err.message || ''}` }; }
+    render(); return renderKvitto();
+  }
+  if (b.dataset.till === 'lista') { kv.listval = true; return renderKvitto(); }
+  if (b.dataset.till) return flytta(b.dataset.till);
+  if (b.dataset.lista) return flytta('lista', b.dataset.lista, b.dataset.text);
+});
+kvEl.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const n = e.target.n.value.replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!n) return e.target.n.focus();
+  flytta('lista', n.charAt(0).toUpperCase() + n.slice(1));
+});
+
+// ---------- Veckomeny och listor ----------
+function menyVecka(m0, rubrik) {
+  const ws = isoDag(m0);
+  const rader = [1, 2, 3, 4, 5, 6, 7].map((day) => {
+    const d = dayStart(m0, day - 1), r = S.menu.find((x) => x.week_start === ws && x.day === day);
+    return `<li class="${sameDay(d, now()) ? 'idag' : ''}"><span class="t">${esc(fmtVeckodag.format(d).slice(0, 3))}</span>
+      <span class="w">${r ? esc(r.dish) : '<span class="muted">–</span>'}</span>
+      ${r ? `<button class="x" type="button" data-act="menybort" data-menu="${esc(r.id)}" aria-label="Ta bort ${esc(r.dish)} från menyn">×</button>` : ''}</li>`;
+  }).join('');
+  return `<section class="sec"><h3>${esc(rubrik)}</h3><ul class="card meny">${rader}</ul></section>`;
+}
+
+function vyListor() {
+  const namn = listNamn();
+  return namn.map((n) => {
+    const items = S.lists.filter((x) => x.list === n).sort((a, b) => (a.done - b.done) || (a.created_at < b.created_at ? -1 : 1));
+    const klara = items.filter((x) => x.done).length;
+    return `<section class="sec"><h3>${esc(n)} ${klara ? `<button type="button" data-act="listrensa" data-list="${esc(n)}">Rensa avbockade (${klara})</button>` : ''}</h3>
+      ${items.length ? `<ul class="card shop">${items.map((x) => `<li><label>
+        <input type="checkbox" data-li="${esc(x.id)}" ${x.done ? 'checked' : ''}>
+        <span class="check" aria-hidden="true">${CHECK}</span><span>${esc(x.text)}</span></label>
+        <button class="x" type="button" data-act="listbort" data-li="${esc(x.id)}" aria-label="Ta bort: ${esc(x.text)}">×</button></li>`).join('')}</ul>`
+        : `<div class="card"><p class="empty-line">Tom. Skriv t.ex. ”${esc(n)}: …” i fältet högst upp.</p></div>`}</section>`;
+  }).join('') + '<p class="hint">Ny lista: skriv ”Packlista: laddare” i fältet högst upp.</p>';
 }
 
 function go(vy) {
@@ -631,6 +817,24 @@ main.addEventListener('click', (e) => {
     case 'husklar': return husKlar(id);
     case 'husoklar': { const { g, it } = husItem(id); return it && husOklar(g.heading, it.text); }
     case 'husbort': return husBort(id);
+    case 'menybort': {
+      const m = S.menu.find((x) => x.id === a.dataset.menu); if (!m) return;
+      S.menu = S.menu.filter((x) => x !== m); render();
+      save(api.remove('navet_menu', [m.id]));
+      return toast(`Borttagen: ${m.dish}`, () => { S.menu.push(m); render(); save(api.insert('navet_menu', { week_start: m.week_start, day: m.day, dish: m.dish, note: m.note }).then((n) => Object.assign(m, n))); });
+    }
+    case 'listbort': {
+      const x = S.lists.find((y) => y.id === a.dataset.li); if (!x) return;
+      S.lists = S.lists.filter((y) => y !== x); render();
+      save(api.remove('navet_lists', [x.id]));
+      return toast(`Borttagen: ${x.text}`, () => { S.lists.push(x); render(); save(api.insert('navet_lists', { list: x.list, text: x.text, done: x.done }).then((n) => Object.assign(x, n))); });
+    }
+    case 'listrensa': {
+      const bort = S.lists.filter((x) => x.list === a.dataset.list && x.done);
+      S.lists = S.lists.filter((x) => !bort.includes(x)); render();
+      save(api.remove('navet_lists', bort.map((x) => x.id)));
+      return toast(`Rensade ${bort.length}`, () => { S.lists.push(...bort); render(); save(api.insert('navet_lists', bort.map((x) => ({ list: x.list, text: x.text, done: true }))).then((n) => n.forEach((r, i) => Object.assign(bort[i], r)))); });
+    }
     case 'rensa': {
       const bort = S.shopping.filter((s) => s.done);
       S.shopping = S.shopping.filter((s) => !s.done); render();
@@ -662,11 +866,11 @@ main.addEventListener('submit', (e) => {
     husLagg(rubrik, v);
     return $('form[data-form="hus"] input')?.focus();
   }
-  f.t.value = '';
-  (f.dataset.form === 'todo' ? addTodo : addShop)(v);
 });
 main.addEventListener('change', (e) => {
   if (e.target.name === 'r') { const ny = e.target.form.ny; ny.hidden = !!e.target.value; if (!ny.hidden) ny.focus(); return; }
+  const li = S.lists.find((x) => x.id === e.target.dataset.li);
+  if (li) { li.done = e.target.checked; if (li.done) pip(); save(api.patch('navet_lists', li.id, { done: li.done })); return setTimeout(render, 350); }
   const id = e.target.dataset.shop;
   if (!id) return;
   const s = S.shopping.find((x) => x.id === id);
@@ -901,6 +1105,12 @@ function demoData() {
     { id: 's3', item: 'Kaffe', done: true, created_at: at(-1, 8, 2) },
     { id: 's4', item: 'Bananer', done: false, created_at: at(0, 7, 30) },
   ];
+  const ws = isoDag(mandag(d)), idagNr = ((d.getDay() + 6) % 7) + 1;
+  S.menu = [{ id: 'mn1', week_start: ws, day: idagNr, dish: 'Tacos' }, { id: 'mn2', week_start: ws, day: Math.min(7, idagNr + 1), dish: 'Laxpasta' }].filter((m, i, a) => a.findIndex((x) => x.day === m.day) === i);
+  S.lists = [
+    { id: 'l1', list: 'Presenter', text: 'Mamma: halsduk', done: false, created_at: at(-2, 9) },
+    { id: 'l2', list: 'Packlista', text: 'Laddare', done: false, created_at: at(-1, 9) },
+  ];
   S.house = { summary: 'Sju punkter öppna. Nytt sedan sist: byta packning i köksblandaren. Äldst: måla staketet mot vägen.', open_items: 7, created_at: at(0, 7) };
 }
 
@@ -912,9 +1122,15 @@ let demoHus = { mode: 'remove', groups: [
 ] };
 async function demoBro(action, a) {
   await new Promise((r) => setTimeout(r, 450));
+  if (params.get('bro') === 'nej') throw new BroFel('not_configured', BRO_SAKNAS); // ?demo=1&bro=nej testar reserven
   if (params.has('brofel') && action !== 'house.get') throw new BroFel('error', 'Demo: bron svarade inte.');
   const h = structuredClone(demoHus), g = h.groups.find((x) => x.heading.toLowerCase() === (a.heading || '').toLowerCase());
   const k = g ? g.items.findIndex((x) => x.text === a.text) : -1;
+  if (action === 'calendar.add') {
+    const start = new Date(`${a.date}T${a.time || '00:00'}:00`), id = `demo${Date.now()}`;
+    return { ok: true, event: { id, gcal_id: id, title: a.title, starts_at: start.toISOString(), ends_at: new Date(+start + (a.time ? 3600e3 : 864e5)).toISOString(), all_day: !a.time, url: null } };
+  }
+  if (action === 'calendar.remove') return { ok: true };
   if ((action === 'house.check' || action === 'house.remove') && k < 0) throw new BroFel('missing', `Punkten "${a.text}" finns inte längre i Huslistan.`);
   if (action === 'house.check' && h.mode === 'strike') g.items[k].done = a.done !== false;
   else if (action === 'house.check' || action === 'house.remove') g.items.splice(k, 1);
@@ -933,6 +1149,7 @@ function demoFresh() {
 // ---------- Start ----------
 function startApp() {
   $('#tabs').hidden = false;
+  $('#snabbRad').hidden = false;
   $('#menyBtn').hidden = false;
   render();
   load();

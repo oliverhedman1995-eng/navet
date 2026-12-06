@@ -257,6 +257,31 @@ a.husdoc { display: block; color: var(--ink); text-decoration: underline; text-d
 .msg.fel { color: var(--danger); }
 .lank { background: none; border: 0; padding: 8px 0 0; color: var(--muted); font-size: 14px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; justify-self: center; }
 
+/* ---------- Skrivfältet ---------- */
+.snabb { max-width: 560px; margin: 0 auto; padding: 0 calc(env(safe-area-inset-right) + 16px) 6px calc(env(safe-area-inset-left) + 16px); }
+.kvitto { margin-top: 10px; padding: 14px 16px; display: grid; gap: 10px; }
+.kvitto p { margin: 0; overflow-wrap: anywhere; }
+.kvitto .rad { display: flex; gap: 8px; align-items: flex-start; }
+.kvitto .rad p { flex: 1; }
+.kvitto .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.kvitto .chip { min-height: 36px; }
+.kvitto .chip.forslag { background: var(--accent-soft); }
+.kvitto .fel { color: var(--danger); }
+.kvitto form { display: flex; gap: 6px; }
+.kvitto form input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: none; padding: 8px 10px; font-size: 16px; }
+
+/* Veckomeny */
+.meny { list-style: none; margin: 0; padding: 4px 18px; }
+.meny li { display: flex; align-items: center; gap: 14px; min-height: 46px; }
+.meny li + li { border-top: 1px solid var(--line); }
+.meny .t { width: 44px; flex: none; font-weight: 600; font-size: 14px; color: var(--muted); text-transform: capitalize; }
+.meny .w { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.meny li.idag .t { color: var(--ink); }
+.meny li.idag .w { font-weight: 600; }
+.shop li { display: flex; align-items: center; }
+.shop label { flex: 1; min-width: 0; }
+.shop .x { margin: 0 -10px 0 0; }
+
 /* ---------- Flikar ---------- */
 .tabs {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; justify-content: center;

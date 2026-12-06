@@ -1,6 +1,8 @@
 // navet-bridge: appens enda väg till Navet-bron (Apps Script-webappen som körs som Oliver).
 // Kräver Olivers JWT. Skript-URL och delad hemlighet ligger i Vault (navet_bridge_url, navet_bridge_secret).
 // Actions: house.get | house.add | house.check | house.remove (skickas vidare till bron)
+//          calendar.add: ny händelse från skrivfältet, sparas också i navet_events så att den syns direkt
+//          calendar.remove: ångra, bara för händelser som Navet har lagt in (bron kontrollerar)
 //          today: kalendern idag+imorgon skrivs till navet_events (upsert + prune som rutinen),
 //                 olästa mail som rutinen inte bedömt än returneras (skrivs inte till navet_mail).
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
@@ -104,6 +106,25 @@ Deno.serve(async (req) => {
   const action = body?.action;
   try {
     if (action === "today") return json(await today());
+    if (action === "calendar.add") {
+      const title = str(body.title)?.trim(), date = str(body.date, 10) ?? "", time = str(body.time ?? "", 5) ?? "x", end = str(body.end ?? "", 5) ?? "x";
+      if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^(\d{2}:\d{2})?$/.test(time) || !/^(\d{2}:\d{2})?$/.test(end)) {
+        return json({ ok: false, code: "bad_input", error: "Titel (högst 200 tecken), datum och klockslag behövs." }, 400);
+      }
+      const e = (await bridge({ action, title, date, time, end })).event as Record<string, unknown>;
+      const row = { owner: OWNER, gcal_id: String(e.id), title: str(e.title, 500) || title, starts_at: e.starts_at, ends_at: e.ends_at ?? null,
+        all_day: e.all_day === true, location: str(e.location, 500), url: https(e.url) };
+      const { data, error } = await admin.from("navet_events").upsert(row, { onConflict: "owner,gcal_id" }).select().single();
+      if (error) throw new BridgeError(500, "db", `Händelsen ligger i kalendern men kunde inte sparas i Navet: ${error.message}`);
+      return json({ ok: true, event: data });
+    }
+    if (action === "calendar.remove") {
+      const id = str(body.id, 1024);
+      if (!id || !/^[\w-]+$/.test(id)) return json({ ok: false, code: "bad_input", error: "Ogiltigt id." }, 400);
+      await bridge({ action, id });
+      await admin.from("navet_events").delete().eq("owner", OWNER).eq("gcal_id", id);
+      return json({ ok: true });
+    }
     if (!HOUSE.has(action)) return json({ ok: false, code: "bad_action", error: "Okänd action." }, 400);
     const heading = body.heading ?? "", text = body.text ?? "";
     if (str(heading) === null || str(text) === null) return json({ ok: false, code: "bad_input", error: "Rubrik och text får vara högst 200 tecken." }, 400);

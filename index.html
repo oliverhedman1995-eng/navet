@@ -19,6 +19,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="app.css">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" defer></script>
+<script src="sortera.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -35,14 +36,22 @@
   </header>
 
   <div class="ptr" aria-hidden="true"><div class="nav" data-pose="tanker"><img alt=""></div></div>
+  <div class="snabb" id="snabbRad" hidden>
+    <form class="add" id="snabb" autocomplete="off">
+      <input name="t" placeholder="Skriv, så sorterar Navet…" aria-label="Skriv något, Navet sorterar det" maxlength="300" enterkeyhint="send">
+      <button class="btn" type="submit">Lägg in</button>
+    </form>
+    <div class="card kvitto" id="kvitto" role="status" aria-live="polite" hidden></div>
+  </div>
   <main id="vy" tabindex="-1" aria-live="polite"></main>
 
   <nav class="tabs" id="tabs" aria-label="Vyer" hidden>
     <button data-vy="idag"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg><span>Idag</span></button>
     <button data-vy="gora"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><path d="M8 12.2l2.7 2.7L16.2 9.4"/></svg><span>Att göra</span><i class="badge" id="badgeGora" hidden></i></button>
     <button data-vy="mail"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="3.5"/><path d="M4 7.5l8 6 8-6"/></svg><span>Mail</span><i class="badge" id="badgeMail" hidden></i></button>
-    <button data-vy="handla"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8h13l-1.1 11a2 2 0 0 1-2 1.8H8.6a2 2 0 0 1-2-1.8z"/><path d="M9 10V6.8a3 3 0 0 1 6 0V10"/></svg><span>Handla</span></button>
+    <button data-vy="handla"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8h13l-1.1 11a2 2 0 0 1-2 1.8H8.6a2 2 0 0 1-2-1.8z"/><path d="M9 10V6.8a3 3 0 0 1 6 0V10"/></svg><span>Mat</span></button>
     <button data-vy="hus"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6.5 8 6.5"/><path d="M6 9.6V20h12V9.6"/><path d="M10 20v-5h4v5"/></svg><span>Hus</span></button>
+    <button data-vy="listor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.8" cy="6.5" r="1.2"/><circle cx="4.8" cy="12" r="1.2"/><circle cx="4.8" cy="17.5" r="1.2"/></svg><span>Listor</span></button>
   </nav>
 </div>
 
